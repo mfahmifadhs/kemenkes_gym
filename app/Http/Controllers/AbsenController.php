@@ -268,15 +268,157 @@ class AbsenController extends Controller
         return redirect()->route('dashboard')->with('success', 'Terima kasih');
     }
 
-    public function chart()
+
+
+    public function chart(Request $request)
     {
-        $result = Absensi::select('tanggal', DB::raw('COUNT(tanggal) as total_absen'))
-            ->groupBy('tanggal')
-            ->orderBy('tanggal')
+        $bulan = $request->input('bulan', now()->month);
+        $tahun = $request->input('tahun', now()->year);
+
+        $table = (new Absensi)->getTable();
+
+        // ==========================================
+        // QUERY DASAR
+        // ==========================================
+
+        $query = Absensi::query()
+            ->join('users', 'users.id', '=', $table . '.user_id')
+            ->join(
+                't_unit_kerja',
+                't_unit_kerja.id_unit_kerja',
+                '=',
+                'users.uker_id'
+            )
+            ->whereYear($table . '.tanggal', $tahun);
+
+        if ($bulan !== 'semua') {
+            $query->whereMonth($table . '.tanggal', $bulan);
+        }
+
+        // ==========================================
+        // RIWAYAT KEHADIRAN BULANAN
+        // ==========================================
+
+        $detail = (clone $query)
+            ->select(
+                DB::raw("MONTH({$table}.tanggal) as bulan"),
+                DB::raw("YEAR({$table}.tanggal) as tahun"),
+                DB::raw("COUNT({$table}.id_absensi) as total_absen")
+            )
+            ->groupBy(
+                DB::raw("YEAR({$table}.tanggal)"),
+                DB::raw("MONTH({$table}.tanggal)")
+            )
+            ->orderBy('tahun', 'desc')
+            ->orderBy('bulan', 'desc')
+            ->get()
+            ->map(function ($item) {
+                $item->nama_bulan = \Carbon\Carbon::create()
+                    ->month($item->bulan)
+                    ->translatedFormat('F');
+
+                $item->total_absen = (int) $item->total_absen;
+
+                return $item;
+            });
+
+        // ==========================================
+        // DATA HARIAN UNTUK GRAFIK
+        // ==========================================
+
+        $harian = (clone $query)
+            ->select(
+                "{$table}.tanggal",
+                DB::raw("COUNT({$table}.id_absensi) as total_absen")
+            )
+            ->groupBy("{$table}.tanggal")
+            ->orderBy("{$table}.tanggal", 'asc')
             ->get();
 
-        return response()->json($result);
+        // ==========================================
+        // DATA GRAFIK
+        // ==========================================
+
+        if ($bulan === 'semua') {
+
+            // Grafik berdasarkan bulan
+            $dataBulan = $detail->keyBy('bulan');
+
+            $chart = collect(range(1, 12))->map(function ($item) use ($dataBulan) {
+                return [
+                    'label' => \Carbon\Carbon::create()
+                        ->month($item)
+                        ->translatedFormat('F'),
+
+                    'total_absen' => (int) (
+                        $dataBulan[$item]->total_absen ?? 0
+                    )
+                ];
+            });
+        } else {
+
+            // Grafik berdasarkan tanggal
+            $chart = $harian->map(function ($item) {
+                return [
+                    'label' => \Carbon\Carbon::parse($item->tanggal)
+                        ->format('d M'),
+
+                    'total_absen' => (int) $item->total_absen
+                ];
+            });
+        }
+
+        // ==========================================
+        // REKAP UNIT UTAMA
+        // ==========================================
+
+        $reportUtama = (clone $query)
+            ->join(
+                't_unit_utama',
+                't_unit_utama.id_unit_utama',
+                '=',
+                't_unit_kerja.unit_utama_id'
+            )
+            ->select(
+                't_unit_utama.nama_unit_utama',
+                DB::raw("COUNT({$table}.id_absensi) as total")
+            )
+            ->groupBy(
+                't_unit_utama.id_unit_utama',
+                't_unit_utama.nama_unit_utama'
+            )
+            ->orderByDesc('total')
+            ->get();
+
+        // ==========================================
+        // REKAP UNIT KERJA
+        // ==========================================
+
+        $reportUker = (clone $query)
+            ->select(
+                't_unit_kerja.nama_unit_kerja',
+                DB::raw("COUNT({$table}.id_absensi) as total")
+            )
+            ->groupBy(
+                't_unit_kerja.id_unit_kerja',
+                't_unit_kerja.nama_unit_kerja'
+            )
+            ->orderByDesc('total')
+            ->get();
+
+        // ==========================================
+        // RESPONSE JSON
+        // ==========================================
+
+        return response()->json([
+            'chart' => $chart,
+            'detail' => $detail,
+            'reportUtama' => $reportUtama,
+            'reportUker' => $reportUker
+        ]);
     }
+
+
 
     public function list(Request $request)
     {
